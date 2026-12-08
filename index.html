@@ -84,11 +84,23 @@ function describePickOwners(raw, season, rosterMap, tx, receivingRoster){
    return prefix+' (originally '+manager+'’s pick)';
  }));
 }
+let livePlayerNames={};
+async function loadLiveTradeNames(){
+ if(Object.keys(livePlayerNames).length)return;
+ try{const data=await fetchJSON('https://api.sleeper.app/v1/players/nfl');
+ livePlayerNames=Object.fromEntries(Object.entries(data).map(([id,p])=>[id,p.full_name||[p.first_name,p.last_name].filter(Boolean).join(' ')||p.team||id]));}catch(e){console.warn('Trade player lookup unavailable',e);}
+}
+function liveTradeDetails(tx){
+ const records={};const side=id=>records[String(id)]??=( {received:'',picks_received:''} );
+ for(const [pid,rid] of Object.entries(tx.adds||{})){const d=side(rid);const label=livePlayerNames[pid]||'Player ID '+pid+' (name unavailable)';d.received+=(d.received?' | ':'')+label;}
+ for(const p of tx.draft_picks||[]){if(p.owner_id==null)continue;const d=side(p.owner_id);d.picks_received+=(d.picks_received?' | ':'')+p.season+' R'+p.round+' (original roster '+p.roster_id+')';}
+ return records;
+}
 function trades(){
  const cs=tradeCounts();const arr=state.trades.filter(t=>state.year==='all'||String(t.season)===state.year).slice().sort((a,b)=>(b.transaction?.created||0)-(a.transaction?.created||0));
- function details(t){const tx=t.transaction||{},records=TRADE_DETAILS[String(tx.transaction_id)]||{};const season=state.seasons[String(t.season)]||{};const rosterMap=Object.fromEntries((season.rosters||[]).map(r=>[String(r.roster_id),r.owner_id]));const all=[...new Set([...(tx.roster_ids||[]).map(String),...Object.keys(records)])];
+ function details(t){const tx=t.transaction||{},records=TRADE_DETAILS[String(tx.transaction_id)]||liveTradeDetails(tx);const season=state.seasons[String(t.season)]||{};const rosterMap=Object.fromEntries((season.rosters||[]).map(r=>[String(r.roster_id),r.owner_id]));const all=[...new Set([...(tx.roster_ids||[]).map(String),...Object.keys(records)])];
  return all.map(rid=>{const d=records[rid]||{};const id=rosterMap[rid];const manager=id?(MANAGER_LABELS[canonical(id)]||name(id,season)):(d.manager||'Unknown manager');const players=(d.received||'').trim();const picks=describePickOwners((d.picks_received||'').trim(),season,rosterMap,tx,rid);const inbound=[];if(players){const count=players.split(/,\s*|;\s*|\s+\|\s+/).filter(Boolean).length;inbound.push(`<div><b class="asset-label">${count===1?'Player':'Players'} acquired:</b> ${esc(humanList(players))}</div>`)}if(picks){const count=(d.picks_received||'').split(/;\s*|\s+\|\s+/).filter(Boolean).length;inbound.push(`<div><b class="asset-label">${count===1?'Pick':'Picks'} acquired:</b> ${esc(picks)}</div>`)}return `<div class="trade-side"><b>${esc(manager)} acquired</b>${inbound.length?inbound.join(''):'<span class="muted">No verified incoming player or pick details</span>'}</div>`}).join('')}
- return `<div class="filter"><label>Season</label><select id="year"><option value="all">All seasons</option>${Object.keys(state.ids).map(y=>`<option value="${y}" ${state.year===y?'selected':''}>${y} (${cs[y]||0})</option>`).join('')}</select><span class="muted">${arr.length} completed trades · exact player names where verified</span></div><div class="trade-list">${arr.map(t=>{const tx=t.transaction||{};return `<article class="panel trade-card"><div class="trade-top"><span class="pill">${t.season} · Week ${t.week||tx.leg||'?'}</span><span class="muted">${tx.created?new Date(tx.created).toLocaleDateString('en-GB'):'Date unavailable'}</span></div><div class="trade-sides">${details(t)}</div></article>`}).join('')}</div><p class="muted">Player names are taken from the verified transaction export. Unresolved identities are omitted, not guessed. Picks are displayed by their recorded season and round; a blank side does not imply no assets changed hands.</p>`}
+ return `<div class="filter"><label>Season</label><select id="year"><option value="all">All seasons</option>${Object.keys(state.ids).map(y=>`<option value="${y}" ${state.year===y?'selected':''}>${y} (${cs[y]||0})</option>`).join('')}</select><span class="muted">${arr.length} completed trades · exact player names where verified</span></div><div class="trade-list">${arr.map(t=>{const tx=t.transaction||{};return `<article class="panel trade-card"><div class="trade-top"><span class="pill">${t.season} · Week ${t.week||tx.leg||'?'}</span><span class="muted">${tx.created?new Date(tx.created).toLocaleDateString('en-GB'):'Date unavailable'}</span></div><div class="trade-sides">${details(t)}</div></article>`}).join('')}</div><p class="muted">Historical player names come from the transaction export; new trades use Sleeper player IDs and the NFL player directory. Unresolved names are explicitly labelled. Picks are displayed by their recorded season and round; a blank side does not imply no assets changed hands.</p>`}
 function seasonDetail(){
  const year=state.selectedSeason,season=state.seasons[year];
  if(!season)return '<div class="panel">Season data unavailable.</div>';
@@ -221,6 +233,7 @@ async function liveSync(){
     }
    });
   }
+  if(state.trades.some(t=>!TRADE_DETAILS[String(t.transaction?.transaction_id)]&&Object.keys(t.transaction?.adds||{}).length))await loadLiveTradeNames();
   render();
   const suffix=failed?` (${failed} score requests failed; saved data retained where available)` : '';
   liveMessage(`Sleeper synced: 2026 standings and rosters updated; ${fetched} completed matchup weeks checked; ${newTrades} new trades. Last sync: ${new Date().toLocaleString('en-GB')}.${suffix}`);
